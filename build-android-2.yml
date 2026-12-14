@@ -1,0 +1,117 @@
+name: Build Android app v2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Create project files
+        run: |
+          mkdir -p www
+          echo '<!doctype html><meta charset="utf-8"><title>Shift Tracker</title><p style="font-family:sans-serif">Loading Shift Tracker...</p>' > www/index.html
+          cat > package.json <<'EOF'
+          {
+            "name": "shift-tracker-android",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^7.0.0",
+              "@capacitor/cli": "^7.0.0",
+              "@capacitor/core": "^7.0.0",
+              "@capacitor-community/background-geolocation": "1.2.26"
+            }
+          }
+          EOF
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.pendo.shifttracker",
+            "appName": "Shift Tracker",
+            "webDir": "www",
+            "server": {
+              "url": "https://myles-lab01.github.io/Pendo-tracker-/",
+              "allowNavigation": ["myles-lab01.github.io", "*.firebaseapp.com", "*.googleapis.com", "*.arcgisonline.com", "tile.openstreetmap.org"]
+            },
+            "android": {
+              "useLegacyBridge": true
+            }
+          }
+          EOF
+
+      - name: Install and add Android
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Configure permissions, background service and icon
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perms = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in [
+              'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'FOREGROUND_SERVICE',
+              'FOREGROUND_SERVICE_LOCATION', 'POST_NOTIFICATIONS', 'WAKE_LOCK'])
+          svc = '        <service android:name="com.equimaps.capacitor_background_geolocation.BackgroundGeolocationService" android:enabled="true" android:exported="true" android:foregroundServiceType="location" />\n'
+          s = s.replace('</application>', svc + '    </application>', 1)
+          s = s.replace('</manifest>', perms + '</manifest>', 1)
+          open(p, 'w').write(s)
+          PY
+          mkdir -p android/app/src/main/res/drawable android/app/src/main/res/values
+          cat > android/app/src/main/res/drawable/ic_tracking.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"/>
+          </vector>
+          EOF
+          cat > android/app/src/main/res/values/bg_geolocation.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+            <string name="capacitor_background_geolocation_notification_channel_name">Route tracking</string>
+            <string name="capacitor_background_geolocation_notification_icon">drawable/ic_tracking</string>
+            <string name="capacitor_background_geolocation_notification_color">#7a1c34</string>
+          </resources>
+          EOF
+
+      - name: Create app icon
+        continue-on-error: true
+        run: |
+          curl -fsSL -o icon.png https://myles-lab01.github.io/Pendo-tracker-/icon-512.png
+          pip install pillow -q
+          python3 - <<'PY'
+          import os, shutil
+          from PIL import Image
+          im = Image.open('icon.png').convert('RGBA')
+          res = 'android/app/src/main/res'
+          for n, sz in [('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)]:
+              d = res + '/mipmap-' + n
+              os.makedirs(d, exist_ok=True)
+              out = im.resize((sz, sz), Image.LANCZOS)
+              out.save(d + '/ic_launcher.png')
+              out.save(d + '/ic_launcher_round.png')
+          shutil.rmtree(res + '/mipmap-anydpi-v26', ignore_errors=True)
+          PY
+
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk ShiftTracker.apk
+          gh release create "build-${{ github.run_number }}" ShiftTracker.apk --title "Shift Tracker build ${{ github.run_number }}" --notes "Android app with background route tracking"
